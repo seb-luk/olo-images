@@ -1,6 +1,6 @@
 {
   "name": "olo-images",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Smaller versions of images: addresses, crops around named foci, rendering with sharp, and a cache with a limit",
   "license": "MIT",
   "author": "Sebastian Luksic",
