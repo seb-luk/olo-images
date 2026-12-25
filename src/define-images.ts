@@ -1,0 +1,189 @@
+import { cropRegion, cropSize, type RatioPair, type Region, type Size } from './crop.js';
+import { type Foci, type FocusPoint, givenFoci, isFocusName } from './foci.js';
+
+/** The media types that an original can have. */
+export const originalTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'] as const;
+
+/** The media type of an original. */
+export type OriginalType = (typeof originalTypes)[number];
+
+/** How strongly a rendition is compressed. The server decides what each means for a format. */
+export const qualities = ['low', 'medium', 'high'] as const;
+
+/** One of `qualities`. */
+export type Quality = (typeof qualities)[number];
+
+/** The formats of renditions, as they end an address. */
+export const formats = ['avif', 'webp', 'jpg'] as const;
+
+/** One of `formats`. */
+export type Format = (typeof formats)[number];
+
+/** Which renditions there can be. The server and the frontend need the same definition. */
+export interface ImageDefinition<Ratio extends string = string> {
+  /** The ratios besides `original`, such as `16x9`. */
+  readonly ratios: readonly Ratio[];
+  /** Widths are multiples of `step`, up to `max`. */
+  readonly widths: { readonly step: number; readonly max: number };
+}
+
+/** What a rendition looks like. */
+export interface Rendition<Ratio extends string = string> {
+  /** A ratio of the definition, or `original`, which doesn't crop. */
+  readonly ratio: Ratio | 'original';
+  /** The name of a focus of the image, `center` or `auto`. */
+  readonly focus: string;
+  /** In pixels. */
+  readonly width: number;
+  readonly quality: Quality;
+  readonly format: Format;
+}
+
+/** A rendition of one version of an image. */
+export interface ImageAddress<Ratio extends string = string> extends Rendition<Ratio> {
+  /** The name of the image, such as `universe/sam-portrait`. */
+  readonly path: string;
+  /** The version of the original, such as `0.2`. */
+  readonly version: string;
+}
+
+/** What has to be known about an image: the size when it is upright, and its foci. */
+export interface ImageInfo extends Size {
+  readonly foci?: Foci | undefined;
+}
+
+/** How to make a rendition. */
+export interface RenditionPlan extends Size {
+  /** The part of the upright image to use. Without it, the renderer chooses a part with the ratio of the size. */
+  readonly region?: Region;
+}
+
+/** What `defineImages` returns. */
+export interface Images<Ratio extends string = string> {
+  readonly definition: ImageDefinition<Ratio>;
+  /**
+   * Reads an address such as `universe/sam/0.2/16x9/face/850/medium.avif`. `undefined` if a part isn't allowed. The
+   * width may be between two steps.
+   */
+  parse(text: string): ImageAddress<Ratio> | undefined;
+  /** The text of an address. Throws a `TypeError` if a part isn't allowed. */
+  format(address: ImageAddress<Ratio>): string;
+  /** The next larger step for a width, or `undefined` if it is larger than allowed. */
+  snap(width: number): number | undefined;
+  /**
+   * The same rendition with the values that count, so that each has only one address: the smallest step that is
+   * enough, and `center` if nothing is cropped. `undefined` if the image doesn't have the focus.
+   */
+  canonical<T extends Rendition<Ratio>>(image: ImageInfo, rendition: T): T | undefined;
+  /** What to crop, and the size of the result. `undefined` if the image doesn't have the focus. */
+  plan(image: ImageInfo, rendition: Rendition<Ratio>): RenditionPlan | undefined;
+}
+
+/** Whether a text can be the name of an image. */
+export const isImagePath = (text: string): boolean =>
+  text.length <= 200 && /^[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)*$/i.test(text);
+
+/** Whether a text can be the version of an image. */
+export const isImageVersion = (text: string): boolean => text.length <= 30 && /^\d+(?:\.\d+)*$/.test(text);
+
+const includes = <T extends string>(list: readonly T[], text: string): text is T =>
+  (list as readonly string[]).includes(text);
+
+const readRatio = (text: string): RatioPair => {
+  const [, x, y] = /^([1-9]\d{0,3})x([1-9]\d{0,3})$/.exec(text) ?? [];
+  if (x === undefined || y === undefined) {
+    throw new TypeError(`"${text}" isn't a ratio such as "16x9"`);
+  }
+  return [Number(x), Number(y)];
+};
+
+const isStep = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
+
+/**
+ * Defines which renditions there can be, and returns the tools for their addresses. Runs everywhere.
+ *
+ * Throws a `TypeError` if a ratio can't be read, or if the largest width isn't a multiple of the step.
+ *
+ * @example
+ * const Images = defineImages({ ratios: ['1x1', '16x9'], widths: { step: 50, max: 2000 } });
+ * Images.format({ path: 'universe/sam', version: '0.2', ratio: '16x9', focus: 'face', width: 850, quality: 'medium', format: 'avif' });
+ * // 'universe/sam/0.2/16x9/face/850/medium.avif'
+ */
+export function defineImages<const Ratio extends string>(definition: ImageDefinition<Ratio>): Images<Ratio> {
+  const { step, max } = definition.widths;
+  if (!isStep(step) || !isStep(max) || max % step !== 0) {
+    throw new TypeError(`The largest width has to be a multiple of the step, but they are ${max} and ${step}`);
+  }
+  const ratios = new Map<string, RatioPair>(definition.ratios.map((ratio) => [ratio, readRatio(ratio)]));
+
+  const isRatio = (text: string): text is Ratio | 'original' => text === 'original' || ratios.has(text);
+
+  const snap = (width: number): number | undefined =>
+    width > 0 && width <= max ? Math.ceil(width / step) * step : undefined;
+
+  /** `auto`, a point, or `undefined` if the image doesn't have the focus. */
+  const findFocus = ({ foci = {} }: ImageInfo, name: string): FocusPoint | 'auto' | undefined => {
+    if (name === 'auto') return 'auto';
+    if (name === 'center') return [0.5, 0.5];
+    return Object.hasOwn(foci, name) ? foci[name] : undefined;
+  };
+
+  const sizeOf = (image: ImageInfo, ratio: string): Size => {
+    const pair = ratios.get(ratio);
+    return pair ? cropSize(image, pair) : { width: image.width, height: image.height };
+  };
+
+  const parse = (text: string): ImageAddress<Ratio> | undefined => {
+    const parts = text.split('/');
+    // From the end, because a path has any number of parts.
+    const [version = '', ratio = '', focus = '', width = '', file = ''] = parts.splice(-5);
+    const path = parts.join('/');
+    const [quality = '', format = '', ...rest] = file.split('.');
+    if (
+      !isImagePath(path) ||
+      !isImageVersion(version) ||
+      !isRatio(ratio) ||
+      !isFocusName(focus) ||
+      !/^[1-9]\d{0,8}$/.test(width) ||
+      Number(width) > max ||
+      !includes(qualities, quality) ||
+      !includes(formats, format) ||
+      rest.length > 0
+    ) {
+      return undefined;
+    }
+    return { path, version, ratio, focus, width: Number(width), quality, format };
+  };
+
+  return Object.freeze({
+    definition,
+    parse,
+    snap,
+
+    format({ path, version, ratio, focus, width, quality, format }) {
+      const text = `${path}/${version}/${ratio}/${focus}/${width}/${quality}.${format}`;
+      if (!parse(text)) {
+        throw new TypeError(`"${text}" isn't an address of a rendition`);
+      }
+      return text;
+    },
+
+    canonical(image, rendition) {
+      if (!findFocus(image, rendition.focus)) return undefined;
+      const width = snap(Math.min(rendition.width, sizeOf(image, rendition.ratio).width));
+      if (width === undefined) return undefined;
+      return { ...rendition, width, focus: rendition.ratio === 'original' ? givenFoci[0] : rendition.focus };
+    },
+
+    plan(image, rendition) {
+      const focus = findFocus(image, rendition.focus);
+      if (!focus) return undefined;
+      const part = sizeOf(image, rendition.ratio);
+      const width = Math.min(rendition.width, part.width);
+      const size = { width, height: Math.max(1, Math.round((width * part.height) / part.width)) };
+      const ratio = ratios.get(rendition.ratio);
+      if (!ratio) return { ...size, region: { left: 0, top: 0, ...part } };
+      return focus === 'auto' ? size : { ...size, region: cropRegion(image, ratio, focus) };
+    },
+  } satisfies Images<Ratio>);
+}
