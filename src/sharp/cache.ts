@@ -28,6 +28,9 @@ export class FileCache {
   readonly #directory: string;
   readonly #maxBytes: number;
   #bytes = 0;
+  /** How many changes of files have begun, and how many of them aren't finished. */
+  #begun = 0;
+  #unfinished = 0;
   #sweeping: Promise<SweepResult> | undefined;
 
   constructor(directory: string, maxBytes: number) {
@@ -80,8 +83,10 @@ export class FileCache {
   async add(path: string, version: string, name: string, from: string): Promise<number> {
     const { size } = await stat(from);
     await mkdir(this.#folderOf(path), { recursive: true });
-    await rename(from, this.#fileOf(path, version, name));
-    this.#bytes += size;
+    await this.#change(async () => {
+      await rename(from, this.#fileOf(path, version, name));
+      this.#bytes += size;
+    });
     return size;
   }
 
@@ -103,25 +108,47 @@ export class FileCache {
   }
 
   async #sweep(): Promise<SweepResult> {
-    const files = (await this.#list()).sort((a, b) => a.used - b.used);
-    // Somebody may have deleted files by hand, so the sum on the disk counts.
-    this.#bytes = files.reduce((sum, { size }) => sum + size, 0);
     let deleted = 0;
-    if (this.isFull) {
+    // A file that is added meanwhile may be missing in the list. If the cache is still full then, it starts again.
+    for (;;) {
+      const begun = this.#begun;
+      const wasQuiet = this.#unfinished === 0;
+      const files = (await this.#list()).sort((a, b) => a.used - b.used);
+      // Somebody may have deleted files by hand, so the sum on the disk counts, unless files changed during the list.
+      const isExact = wasQuiet && begun === this.#begun;
+      if (isExact) this.#bytes = files.reduce((sum, { size }) => sum + size, 0);
+      if (!this.isFull) break;
+      const before = deleted;
       for (const { file } of files) {
         if (this.#bytes <= this.#maxBytes * share) break;
-        await this.#remove(file);
-        deleted += 1;
+        if (await this.#remove(file)) deleted += 1;
       }
+      if (isExact && deleted === before) break;
     }
     return { deleted, size: this.#bytes };
   }
 
-  async #remove(file: string): Promise<void> {
-    const found = await ifExists(stat(file));
-    // Somebody else may delete it at the same time, and only one of them may subtract it.
-    const isDeleted = found && (await ifExists(unlink(file).then(() => true)));
-    if (isDeleted) this.#bytes -= found.size;
+  /** Runs what adds or deletes a file, so that `#sweep` knows whether its list can be trusted. */
+  async #change<T>(work: () => Promise<T>): Promise<T> {
+    this.#begun += 1;
+    this.#unfinished += 1;
+    try {
+      return await work();
+    } finally {
+      this.#unfinished -= 1;
+    }
+  }
+
+  /** Whether it was there. */
+  #remove(file: string): Promise<boolean> {
+    return this.#change(async () => {
+      const found = await ifExists(stat(file));
+      // Somebody else may delete it at the same time, and only one of them may subtract it.
+      const isDeleted = found && (await ifExists(unlink(file).then(() => true)));
+      if (!isDeleted) return false;
+      this.#bytes -= found.size;
+      return true;
+    });
   }
 
   async #list(): Promise<{ readonly file: string; readonly size: number; readonly used: number }[]> {
