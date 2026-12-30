@@ -18,5 +18,16 @@ export {
   type Rendition,
   type RenditionPlan,
 } from './define-images.js';
+export {
+  type DrawingAddress,
+  type DrawingInput,
+  type DrawingPlace,
+  type DrawingQuery,
+  drawingType,
+  type Frame,
+  isModeName,
+  isThemeName,
+  type ThemeReference,
+} from './drawings.js';
 export { type Foci, FociSchema, type FocusPoint, givenFoci, isFocusName } from './foci.js';
 export { oloteoImages } from './presets.js';

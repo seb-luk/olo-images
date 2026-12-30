@@ -10,9 +10,10 @@ Smaller versions of images: cropped to a ratio around a named focus, resized and
 ```sh
 npm install olo-images zod
 npm install sharp # only for olo-images/sharp
+npm install saxes css-tree # only for olo-images/svg
 ```
 
-The package is ESM only. `olo-images` runs in browsers and servers. `olo-images/sharp` needs Node.
+The package is ESM only. `olo-images` and `olo-images/svg` run in browsers and servers. `olo-images/sharp` needs Node.
 
 ## Addresses
 
@@ -83,6 +84,34 @@ await renditions.drop('universe/sam');
 | `logger` | A logger of `olo-logger` | silent |
 
 Read the stream to its end or cancel it. Otherwise the file stays open.
+
+## Clean and paint drawings
+
+An SVG from somebody else can contain scripts and load files. `cleanDrawing` reads it as strict XML, and writes a new one from known elements and attributes only.
+
+```ts
+import { rewritePhoto } from 'olo-images/sharp';
+import { cleanDrawing, DrawingError, paintDrawing } from 'olo-images/svg';
+
+const drawing = await cleanDrawing(text, { rewritePhoto }); // { svg, width, height, colors: ['#a7c248', '#00cbff'] }
+
+paintDrawing(drawing.svg, {
+  colors: { '#a7c248': { hex: '#73c8a5', oklch: 'oklch(0.77 0.0988 165.46)' } }, // the others stay
+  frame: Images.frame(drawing, '16x9'), // the whole drawing in the middle of a larger frame
+});
+```
+
+- **It throws a `DrawingError`** that names what isn't allowed: scripts, links, text, `<foreignObject>`, `<animate>`, and every address outside the file.
+- **Animations in CSS stay,** but run only for visitors who haven't asked for less motion.
+- **Without `rewritePhoto`,** a drawing with photos inside is refused.
+- **Send it with a header as well,** such as `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox`.
+
+`Images.formatDrawing` and `Images.parseDrawing` write and read the address of a drawing:
+
+```ts
+Images.formatDrawing({ path: 'universe/calvin-cycle', version: '0.2', ratio: '16x9', theme: 'luksic', mode: 'dark' });
+// 'universe/calvin-cycle/0.2/16x9.svg?theme=luksic&mode=dark'
+```
 
 ## License
 

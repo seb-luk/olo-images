@@ -47,12 +47,12 @@ export default defineConfig({
     sourcemap: true,
     target: 'es2022',
     lib: {
-      entry: { index: 'src/index.ts', sharp: 'src/sharp/index.ts' },
+      entry: { index: 'src/index.ts', sharp: 'src/sharp/index.ts', svg: 'src/svg/index.ts' },
       formats: ['es'],
     },
     rolldownOptions: {
       // Peer dependencies: the app has the single instance of Zod, and decides on the version of sharp.
-      external: [olo, 'zod', /^zod\//, 'sharp', /^node:/],
+      external: [olo, 'zod', /^zod\//, 'sharp', 'saxes', /^css-tree/, /^node:/],
     },
   },
   test: {

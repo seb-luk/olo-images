@@ -1,6 +1,6 @@
 {
   "name": "olo-images",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Smaller versions of images: addresses, crops around named foci, rendering with sharp, and a cache with a limit",
   "license": "MIT",
   "author": "Sebastian Luksic",
@@ -28,6 +28,10 @@
       "types": "./dist/sharp/index.d.ts",
       "default": "./dist/sharp.js"
     },
+    "./svg": {
+      "types": "./dist/svg/index.d.ts",
+      "default": "./dist/svg.js"
+    },
     "./package.json": "./package.json"
   },
   "repository": {
@@ -50,17 +54,28 @@
     "olo-message": "^0.2.0"
   },
   "peerDependencies": {
+    "css-tree": "^3.0.0",
+    "saxes": "^6.0.0",
     "sharp": "^0.35.0",
     "zod": "^4.0.0"
   },
   "peerDependenciesMeta": {
+    "css-tree": {
+      "optional": true
+    },
+    "saxes": {
+      "optional": true
+    },
     "sharp": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@types/css-tree": "^2.3.11",
     "@types/node": "^26.0.0",
     "@vitest/coverage-v8": "~4.1.0",
+    "css-tree": "^3.2.1",
+    "saxes": "^6.0.0",
     "sharp": "^0.35.6",
     "typescript": "^6.0.3",
     "vite": "^8.3.0",

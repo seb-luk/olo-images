@@ -1,4 +1,13 @@
 import { cropRegion, cropSize, type RatioPair, type Region, type Size } from './crop.js';
+import {
+  type DrawingAddress,
+  type DrawingInput,
+  type DrawingQuery,
+  type Frame,
+  frameOf,
+  isModeName,
+  parseTheme,
+} from './drawings.js';
 import { type Foci, type FocusPoint, givenFoci, isFocusName } from './foci.js';
 
 /** The media types that an original can have. */
@@ -77,6 +86,15 @@ export interface Images<Ratio extends string = string> {
   canonical<T extends Rendition<Ratio>>(image: ImageInfo, rendition: T): T | undefined;
   /** What to crop, and the size of the result. `undefined` if the image doesn't have the focus. */
   plan(image: ImageInfo, rendition: Rendition<Ratio>): RenditionPlan | undefined;
+  /**
+   * Reads the address of a drawing, such as `universe/calvin-cycle/0.2/16x9.svg`, and its query. `undefined` if a part
+   * isn't allowed. A theme or a mode that can't exist is left out, because such a drawing has its own colours.
+   */
+  parseDrawing(text: string, query?: DrawingQuery): DrawingAddress<Ratio> | undefined;
+  /** The text of the address of a drawing, with its query. Throws a `TypeError` if a part isn't allowed. */
+  formatDrawing(address: DrawingInput<Ratio>): string;
+  /** The smallest frame of a ratio that holds the whole drawing, and where the drawing begins in it. */
+  frame(drawing: Size, ratio: Ratio | 'original'): Frame;
 }
 
 /** Whether a text can be the name of an image. */
@@ -155,9 +173,26 @@ export function defineImages<const Ratio extends string>(definition: ImageDefini
     return { path, version, ratio, focus, width: Number(width), quality, format };
   };
 
+  const parseDrawing = (text: string, { theme, mode }: DrawingQuery = {}): DrawingAddress<Ratio> | undefined => {
+    const parts = text.split('/');
+    const [version = '', file = ''] = parts.splice(-2);
+    const path = parts.join('/');
+    const ratio = file.endsWith('.svg') ? file.slice(0, -'.svg'.length) : '';
+    if (!isImagePath(path) || !isImageVersion(version) || !isRatio(ratio)) return undefined;
+    const reference = theme === undefined ? undefined : parseTheme(theme);
+    return {
+      path,
+      version,
+      ratio,
+      ...(reference && { theme: reference }),
+      ...(mode !== undefined && isModeName(mode) && { mode }),
+    };
+  };
+
   return Object.freeze({
     definition,
     parse,
+    parseDrawing,
     snap,
 
     format({ path, version, ratio, focus, width, quality, format }) {
@@ -184,6 +219,24 @@ export function defineImages<const Ratio extends string>(definition: ImageDefini
       const ratio = ratios.get(rendition.ratio);
       if (!ratio) return { ...size, region: { left: 0, top: 0, ...part } };
       return focus === 'auto' ? size : { ...size, region: cropRegion(image, ratio, focus) };
+    },
+
+    formatDrawing({ path, version, ratio, theme, mode }) {
+      const text = `${path}/${version}/${ratio}.svg`;
+      const parsed = parseDrawing(text, { theme, mode });
+      if (!parsed || (theme !== undefined && !parsed.theme) || (mode !== undefined && parsed.mode === undefined)) {
+        throw new TypeError(`"${text}" with the theme "${theme}" and the mode "${mode}" isn't an address of a drawing`);
+      }
+      // Their names need no encoding.
+      const query = [
+        ...(theme === undefined ? [] : [`theme=${theme}`]),
+        ...(mode === undefined ? [] : [`mode=${mode}`]),
+      ];
+      return query.length > 0 ? `${text}?${query.join('&')}` : text;
+    },
+
+    frame({ width, height }, ratio) {
+      return frameOf({ width, height }, ratios.get(ratio) ?? [width, height]);
     },
   } satisfies Images<Ratio>);
 }
