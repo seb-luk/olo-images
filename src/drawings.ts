@@ -1,4 +1,5 @@
 import type { RatioPair, Size } from './crop.js';
+import type { Format, Quality } from './define-images.js';
 
 /** The media type of an original that is a drawing. */
 export const drawingType = 'image/svg+xml';
@@ -27,14 +28,25 @@ export interface DrawingPlace<Ratio extends string = string> {
   readonly ratio: Ratio | 'original';
 }
 
-/** What `formatDrawing` needs. */
-export interface DrawingInput<Ratio extends string = string> extends DrawingPlace<Ratio>, DrawingQuery {}
+/** How a drawing looks in a format of photos. */
+export interface DrawingPicture {
+  /** In pixels. */
+  readonly width: number;
+  readonly quality: Quality;
+  readonly format: Format;
+}
 
-/** What `parseDrawing` returns. */
-export interface DrawingAddress<Ratio extends string = string> extends DrawingPlace<Ratio> {
+/** An SVG has none of them. */
+type PictureOrSvg = DrawingPicture | { readonly [Key in keyof DrawingPicture]?: undefined };
+
+/** What `formatDrawing` needs. Without `width`, `quality` and `format`, it is the address of an SVG. */
+export type DrawingInput<Ratio extends string = string> = DrawingPlace<Ratio> & DrawingQuery & PictureOrSvg;
+
+/** What `parseDrawing` returns. Without `format`, it is an SVG. */
+export type DrawingAddress<Ratio extends string = string> = DrawingPlace<Ratio> & {
   readonly theme?: ThemeReference;
   readonly mode?: string;
-}
+} & PictureOrSvg;
 
 /** A frame, and where the drawing begins in it. */
 export interface Frame extends Size {

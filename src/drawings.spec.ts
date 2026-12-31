@@ -69,3 +69,43 @@ describe('frame', () => {
     });
   });
 });
+
+describe('the address of a drawing in a format of photos', () => {
+  const images = defineImages({ ratios: ['1x1', '16x9'], widths: { step: 50, max: 2000 } });
+  const address = {
+    path: 'a/1',
+    version: '0.2',
+    ratio: '16x9',
+    width: 850,
+    quality: 'medium',
+    format: 'avif',
+  } as const;
+  const text = 'a/1/0.2/16x9/850/medium.avif';
+
+  it('is the one of a photo without the focus', () => {
+    expect(images.formatDrawing(address)).toBe(text);
+    expect(images.formatDrawing({ ...address, theme: 'luksic', mode: 'dark' })).toBe(`${text}?theme=luksic&mode=dark`);
+    expect(images.parseDrawing(text)).toEqual(address);
+    expect(images.parseDrawing(text, { theme: 'luksic-0.2' })).toEqual({
+      ...address,
+      theme: { name: 'luksic', version: '0.2' },
+    });
+  });
+
+  it('is never the one of a photo', () => {
+    expect(images.parse(text)).toBeUndefined();
+    expect(images.parseDrawing('a/1/0.2/16x9/center/850/medium.avif')).toBeUndefined();
+  });
+
+  it.each([
+    'a/1/0.2/16x9/2001/medium.avif',
+    'a/1/0.2/16x9/0/medium.avif',
+    'a/1/0.2/16x9/850/best.avif',
+    'a/1/0.2/16x9/850/medium.png',
+    'a/1/0.2/16x9/850/medium.svg',
+    'a/1/0.2/3x2/850/medium.avif',
+    '0.2/16x9/850/medium.avif',
+  ])('refuses %s', (wrong) => {
+    expect(images.parseDrawing(wrong)).toBeUndefined();
+  });
+});

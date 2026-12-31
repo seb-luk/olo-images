@@ -1,11 +1,24 @@
+import { createHash } from 'node:crypto';
 import { type Logger, silentLogger } from 'olo-logger';
 import sharp from 'sharp';
+import type { Size } from '../crop.js';
 import type { ImageInfo, Images, OriginalType, Rendition } from '../define-images.js';
+import type { DrawingPicture } from '../drawings.js';
+// Only a type, because the entry point needs packages for XML and CSS.
+import type { PaintedColor } from '../svg/colors.js';
 import { FileCache } from './cache.js';
+import { drawSvg, TooExpensiveError } from './draw.js';
 import { TemporaryFolder, writeStream } from './files.js';
 import { defaultMaxPixels } from './inspect.js';
 import { createLimit } from './limit.js';
-import { defaultQualities, mediaTypes, type QualityNumbers, renderImage, rewriteImage } from './render.js';
+import {
+  defaultQualities,
+  mediaTypes,
+  type QualityNumbers,
+  renderDrawing,
+  renderImage,
+  rewriteImage,
+} from './render.js';
 
 /** An original, and how to read it. */
 export interface ImageSource extends ImageInfo {
@@ -15,6 +28,21 @@ export interface ImageSource extends ImageInfo {
   readonly mediaType: OriginalType;
   /** Returns the original as a stream. Called only if something has to be made of it. */
   open(): Promise<ReadableStream<Uint8Array>> | ReadableStream<Uint8Array>;
+}
+
+/** A drawing, and how to write it. */
+export interface DrawingSource extends Size {
+  readonly path: string;
+  readonly version: string;
+  /** Its colours, if they aren't its own. Pictures with the same ones share a file. */
+  readonly colors?: Readonly<Record<string, PaintedColor>>;
+  /** Returns the SVG in these colours and in the frame of the ratio, as `paintDrawing` writes it. */
+  draw(): Promise<string> | string;
+}
+
+/** What a drawing in a format of photos looks like. */
+export interface DrawingRendition<Ratio extends string = string> extends DrawingPicture {
+  readonly ratio: Ratio | 'original';
 }
 
 /** An image to send. Its stream has to be read to its end, or cancelled. */
@@ -56,6 +84,16 @@ export interface Renditions<Ratio extends string = string> {
   setup(): Promise<void>;
   /** A rendition from the cache, or a new one. `undefined` if the image doesn't have the focus, or was dropped. */
   read(source: ImageSource, rendition: Rendition<Ratio>, options?: ReadOptions): Promise<ImageFile | undefined>;
+  /**
+   * A drawing in a format of photos, from the cache or new. A width between two steps counts as the next larger one. An
+   * animation stands still. `undefined` if the drawing was dropped, if the width is larger than allowed, or if
+   * it takes more than ten seconds. Then the drawing isn't tried again for ten minutes.
+   */
+  readDrawing(
+    source: DrawingSource,
+    rendition: DrawingRendition<Ratio>,
+    options?: ReadOptions,
+  ): Promise<ImageFile | undefined>;
   /** The original in its own type and size, without its metadata. `undefined` if it was dropped meanwhile. */
   readOriginal(source: ImageSource, options?: ReadOptions): Promise<ImageFile | undefined>;
   /** Deletes the renditions of an image, or of one of its versions, also those that are being made. */
@@ -63,6 +101,23 @@ export interface Renditions<Ratio extends string = string> {
 }
 
 const endings = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/avif': 'avif' } as const;
+
+/** What a file belongs to. */
+interface Owner {
+  readonly path: string;
+  readonly version: string;
+}
+
+/** Stands for a set of colours in the name of a file. */
+const nameColors = (colors: DrawingSource['colors'] = {}): string => {
+  const entries = Object.entries(colors).sort(([a], [b]) => (a < b ? -1 : 1));
+  if (entries.length === 0) return 'own';
+  const text = entries.map(([from, { hex, oklch }]) => `${from} ${hex} ${oklch}`).join('\n');
+  return createHash('sha256').update(text).digest('hex').slice(0, 32);
+};
+
+/** How long a drawing that was too expensive isn't tried again, in milliseconds. */
+const pause = 10 * 60 * 1000;
 
 /** A file that is being made. */
 interface Running {
@@ -98,6 +153,14 @@ export function createRenditions<Ratio extends string>({
   const cache = new FileCache(directory, maxBytes);
   const temporary = new TemporaryFolder(directory);
   const limit = createLimit(parallel);
+  // A drawing with many filters can take long. So photos never wait for one.
+  const drawingLimit = createLimit(1);
+  /** Until when drawings aren't tried again, because they were too expensive. */
+  const tooSlow = new Map<string, number>();
+  const block = (key: string): void => {
+    for (const [one, until] of tooSlow) if (until <= Date.now()) tooSlow.delete(one);
+    tooSlow.set(key, Date.now() + pause);
+  };
   const running = new Map<string, Running>();
 
   const sweep = (log: Logger): void => {
@@ -109,38 +172,43 @@ export function createRenditions<Ratio extends string>({
   };
 
   const make = (
-    source: ImageSource,
+    { path, version }: Owner,
     name: string,
     log: Logger,
-    render: (from: string, to: string) => Promise<void>,
+    render: (to: string) => Promise<void>,
+    wait: typeof limit,
   ): Running => {
-    const { path, version } = source;
     const work = async (): Promise<void> => {
       await log.run('images.render', { attributes: { path, version, rendition: name } }, (op) =>
-        temporary.use((from) =>
-          temporary.use(async (to) => {
-            if (own.isDropped) return;
-            await writeStream(from, await source.open());
-            await render(from, to);
-            // `drop` waits for this, and deletes the file if it was too late here.
-            if (!own.isDropped) op.succeed({ size: await cache.add(path, version, name, to) });
-          }),
-        ),
+        temporary.use(async (to) => {
+          if (own.isDropped) return;
+          await render(to);
+          // `drop` waits for this, and deletes the file if it was too late here.
+          if (!own.isDropped) op.succeed({ size: await cache.add(path, version, name, to) });
+        }),
       );
     };
     // The work begins after `own` exists.
-    const own: Running = { path, version, isDropped: false, done: Promise.resolve().then(() => limit(work)) };
+    const own: Running = { path, version, isDropped: false, done: Promise.resolve().then(() => wait(work)) };
     return own;
   };
 
+  /** Calls a function with a file that has the original. */
+  const withOriginal = (source: ImageSource, work: (from: string) => Promise<void>): Promise<void> =>
+    temporary.use(async (from) => {
+      await writeStream(from, await source.open());
+      await work(from);
+    });
+
   const readFile = async (
-    source: ImageSource,
+    owner: Owner,
     name: string,
     mediaType: string,
     log: Logger,
-    render: (from: string, to: string) => Promise<void>,
+    render: (to: string) => Promise<void>,
+    wait = limit,
   ): Promise<ImageFile | undefined> => {
-    const { path, version } = source;
+    const { path, version } = owner;
     const key = `${path}/${version}/${name}`;
     // A new file could be deleted again before it is opened, if the cache is much too small.
     for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -151,7 +219,7 @@ export function createRenditions<Ratio extends string>({
       }
       let own = running.get(key);
       if (!own) {
-        const started = make(source, name, log, render);
+        const started = make(owner, name, log, render, wait);
         own = started;
         running.set(key, started);
         const end = () => {
@@ -177,15 +245,46 @@ export function createRenditions<Ratio extends string>({
       const plan = canonical && images.plan(source, canonical);
       if (!canonical || !plan) return undefined;
       const { ratio, focus, width, quality, format } = canonical;
-      return readFile(source, `${ratio}~${focus}~${width}~${quality}.${format}`, mediaTypes[format], log, (from, to) =>
-        renderImage(from, to, plan, { format, quality: numbers[format][quality] }, settings),
+      return readFile(source, `${ratio}~${focus}~${width}~${quality}.${format}`, mediaTypes[format], log, (to) =>
+        withOriginal(source, (from) =>
+          renderImage(from, to, plan, { format, quality: numbers[format][quality] }, settings),
+        ),
       );
+    },
+
+    async readDrawing(source, { ratio, width, quality, format }, { logger: log = logger } = {}) {
+      const step = images.snap(width);
+      if (step === undefined) return undefined;
+      const frame = images.frame(source, ratio);
+      const name = `${ratio}~${step}~${quality}~${nameColors(source.colors)}.${format}`;
+      const key = `${source.path}/${source.version}`;
+      const isTooSlow = () => (tooSlow.get(key) ?? 0) > Date.now();
+      const draw = async (to: string) => {
+        // It may have waited for another picture of the same drawing.
+        if (isTooSlow()) throw new TooExpensiveError('Another picture of this drawing was too expensive');
+        const plan = { frame, width: step, isOwnFrame: ratio === 'original' };
+        const encoding = { format, quality: numbers[format][quality] };
+        await temporary.use(async (from) => {
+          await drawSvg(await source.draw(), from, plan).catch((error: unknown) => {
+            // Before the next one of the queue begins.
+            if (error instanceof TooExpensiveError) block(key);
+            throw error;
+          });
+          await renderDrawing(from, to, encoding, settings);
+        });
+      };
+      try {
+        return await readFile(source, name, mediaTypes[format], log, draw, drawingLimit);
+      } catch (error) {
+        if (!(error instanceof TooExpensiveError)) throw error;
+        return undefined;
+      }
     },
 
     readOriginal(source, { logger: log = logger } = {}) {
       const { mediaType } = source;
-      return readFile(source, `original.${endings[mediaType]}`, mediaType, log, (from, to) =>
-        rewriteImage(from, to, mediaType, settings),
+      return readFile(source, `original.${endings[mediaType]}`, mediaType, log, (to) =>
+        withOriginal(source, (from) => rewriteImage(from, to, mediaType, settings)),
       );
     },
 

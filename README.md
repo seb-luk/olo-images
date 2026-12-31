@@ -113,6 +113,8 @@ Images.formatDrawing({ path: 'universe/calvin-cycle', version: '0.2', ratio: '16
 // 'universe/calvin-cycle/0.2/16x9.svg?theme=luksic&mode=dark'
 ```
 
+With `width`, `quality` and `format`, it is the address of a picture in a format of photos, such as for a link preview. `renditions.readDrawing` makes it.
+
 ## License
 
 MIT

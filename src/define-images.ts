@@ -2,6 +2,7 @@ import { cropRegion, cropSize, type RatioPair, type Region, type Size } from './
 import {
   type DrawingAddress,
   type DrawingInput,
+  type DrawingPicture,
   type DrawingQuery,
   type Frame,
   frameOf,
@@ -87,8 +88,8 @@ export interface Images<Ratio extends string = string> {
   /** What to crop, and the size of the result. `undefined` if the image doesn't have the focus. */
   plan(image: ImageInfo, rendition: Rendition<Ratio>): RenditionPlan | undefined;
   /**
-   * Reads the address of a drawing, such as `universe/calvin-cycle/0.2/16x9.svg`, and its query. `undefined` if a part
-   * isn't allowed. A theme or a mode that can't exist is left out, because such a drawing has its own colours.
+   * Reads the address of a drawing, such as `universe/calvin-cycle/0.2/16x9.svg` or, in a format of photos,
+   * `universe/calvin-cycle/0.2/16x9/850/medium.avif`, and its query. `undefined` if a part isn't allowed. A theme or a mode that can't exist is left out, because such a drawing has its own colours.
    */
   parseDrawing(text: string, query?: DrawingQuery): DrawingAddress<Ratio> | undefined;
   /** The text of the address of a drawing, with its query. Throws a `TypeError` if a part isn't allowed. */
@@ -151,39 +152,40 @@ export function defineImages<const Ratio extends string>(definition: ImageDefini
     return pair ? cropSize(image, pair) : { width: image.width, height: image.height };
   };
 
+  /** Reads the end of an address, such as `850` and `medium.avif`. */
+  const parsePicture = (width: string, file: string): DrawingPicture | undefined => {
+    const [quality = '', format = '', ...rest] = file.split('.');
+    const isAllowed = /^[1-9]\d{0,8}$/.test(width) && Number(width) <= max && rest.length === 0;
+    if (!isAllowed || !includes(qualities, quality) || !includes(formats, format)) return undefined;
+    return { width: Number(width), quality, format };
+  };
+
   const parse = (text: string): ImageAddress<Ratio> | undefined => {
     const parts = text.split('/');
     // From the end, because a path has any number of parts.
     const [version = '', ratio = '', focus = '', width = '', file = ''] = parts.splice(-5);
     const path = parts.join('/');
-    const [quality = '', format = '', ...rest] = file.split('.');
-    if (
-      !isImagePath(path) ||
-      !isImageVersion(version) ||
-      !isRatio(ratio) ||
-      !isFocusName(focus) ||
-      !/^[1-9]\d{0,8}$/.test(width) ||
-      Number(width) > max ||
-      !includes(qualities, quality) ||
-      !includes(formats, format) ||
-      rest.length > 0
-    ) {
+    const picture = parsePicture(width, file);
+    if (!isImagePath(path) || !isImageVersion(version) || !isRatio(ratio) || !isFocusName(focus) || !picture) {
       return undefined;
     }
-    return { path, version, ratio, focus, width: Number(width), quality, format };
+    return { path, version, ratio, focus, ...picture };
   };
 
   const parseDrawing = (text: string, { theme, mode }: DrawingQuery = {}): DrawingAddress<Ratio> | undefined => {
     const parts = text.split('/');
-    const [version = '', file = ''] = parts.splice(-2);
+    const isSvg = text.endsWith('.svg');
+    const [version = '', name = '', width = '', file = ''] = parts.splice(isSvg ? -2 : -4);
     const path = parts.join('/');
-    const ratio = file.endsWith('.svg') ? file.slice(0, -'.svg'.length) : '';
-    if (!isImagePath(path) || !isImageVersion(version) || !isRatio(ratio)) return undefined;
+    const ratio = isSvg ? name.slice(0, -'.svg'.length) : name;
+    const picture = isSvg ? {} : parsePicture(width, file);
+    if (!isImagePath(path) || !isImageVersion(version) || !isRatio(ratio) || !picture) return undefined;
     const reference = theme === undefined ? undefined : parseTheme(theme);
     return {
       path,
       version,
       ratio,
+      ...picture,
       ...(reference && { theme: reference }),
       ...(mode !== undefined && isModeName(mode) && { mode }),
     };
@@ -221,8 +223,9 @@ export function defineImages<const Ratio extends string>(definition: ImageDefini
       return focus === 'auto' ? size : { ...size, region: cropRegion(image, ratio, focus) };
     },
 
-    formatDrawing({ path, version, ratio, theme, mode }) {
-      const text = `${path}/${version}/${ratio}.svg`;
+    formatDrawing({ path, version, ratio, theme, mode, width, quality, format }) {
+      const place = `${path}/${version}/${ratio}`;
+      const text = format === undefined ? `${place}.svg` : `${place}/${width}/${quality}.${format}`;
       const parsed = parseDrawing(text, { theme, mode });
       if (!parsed || (theme !== undefined && !parsed.theme) || (mode !== undefined && parsed.mode === undefined)) {
         throw new TypeError(`"${text}" with the theme "${theme}" and the mode "${mode}" isn't an address of a drawing`);

@@ -22,29 +22,49 @@ export interface RenderSettings {
   readonly background: string;
 }
 
+/** A format with its number for the quality. */
+export interface Encoding {
+  readonly format: Format;
+  readonly quality: number;
+}
+
 const load = (path: string, { maxPixels }: RenderSettings): Sharp =>
   // Without metadata and in sRGB, as `sharp` does by default, but turned as the camera says.
   sharp(path, { limitInputPixels: maxPixels, failOn: 'error' }).autoOrient();
+
+/** Encodes a picture that has its final size, and writes it to a file. */
+async function save(
+  image: Sharp,
+  to: string,
+  { format, quality }: Encoding,
+  { background }: RenderSettings,
+): Promise<void> {
+  const encoded = {
+    avif: () => image.avif({ quality, effort: avifEffort }),
+    webp: () => image.webp({ quality }),
+    jpg: () => image.flatten({ background }).jpeg({ quality, mozjpeg: true }),
+  }[format]();
+  await encoded.toFile(to);
+}
 
 /** Makes a rendition of a file, and writes it to another one. */
 export async function renderImage(
   from: string,
   to: string,
   { region, width, height }: RenditionPlan,
-  { format, quality }: { readonly format: Format; readonly quality: number },
+  encoding: Encoding,
   settings: RenderSettings,
 ): Promise<void> {
   const image = load(from, settings);
   const sized = region
     ? image.extract({ ...region }).resize({ width, height, fit: 'fill' })
     : image.resize({ width, height, fit: 'cover', position: sharp.strategy.entropy });
-  const encoded = {
-    avif: () => sized.avif({ quality, effort: avifEffort }),
-    webp: () => sized.webp({ quality }),
-    jpg: () => sized.flatten({ background: settings.background }).jpeg({ quality, mozjpeg: true }),
-  }[format]();
-  await encoded.toFile(to);
+  await save(sized, to, encoding, settings);
 }
+
+/** Encodes a drawing that `drawSvg` has drawn, and writes it to another file. */
+export const renderDrawing = (from: string, to: string, encoding: Encoding, settings: RenderSettings): Promise<void> =>
+  save(sharp(from), to, encoding, settings);
 
 /** Writes an original again in its own type and size, with its colours, but without everything else that it contains. */
 export async function rewriteImage(

@@ -21,6 +21,7 @@ export {
 export {
   type DrawingAddress,
   type DrawingInput,
+  type DrawingPicture,
   type DrawingPlace,
   type DrawingQuery,
   drawingType,

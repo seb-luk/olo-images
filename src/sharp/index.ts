@@ -5,6 +5,8 @@ export { type PhotoOptions, rewritePhoto } from './photo.js';
 export type { QualityNumbers } from './render.js';
 export {
   createRenditions,
+  type DrawingRendition,
+  type DrawingSource,
   type ImageFile,
   type ImageSource,
   type ReadOptions,
