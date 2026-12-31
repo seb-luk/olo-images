@@ -27,6 +27,7 @@ export {
   type Frame,
   isModeName,
   isThemeName,
+  parseTheme,
   type ThemeReference,
 } from './drawings.js';
 export { type Foci, FociSchema, type FocusPoint, givenFoci, isFocusName } from './foci.js';
